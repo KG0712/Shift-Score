@@ -2562,6 +2562,14 @@ button.primary, #btnIn { background: #34C759; color: #FFFFFF; box-shadow: none; 
       state.balanceLog.sort(function (a, b2) { return a.t - b2.t; });
       balMsg = " · balance " + money(state.balance);
     }
+    // Optional paychecks / deposits, matched by id.
+    var depHave = {}; state.deposits.forEach(function (d) { if (d.id) depHave[d.id] = true; });
+    var depAdded = 0;
+    (data.deposits || []).forEach(function (d) {
+      if (!d || !(d.net > 0) || !(d.t > 0) || !d.id || depHave[d.id]) return;
+      state.deposits.push({ id: d.id, t: d.t, net: Math.round(d.net * 100) / 100, what: String(d.what || "Deposit").slice(0, 80) }); depHave[d.id] = true; depAdded++;
+    });
+    if (depAdded) { state.deposits.sort(function (a, b2) { return a.t - b2.t; }); balMsg += " · " + depAdded + (depAdded === 1 ? " paycheck" : " paychecks"); }
     // Optional accounts (rewards, savings…): matched by id, a new value is added to that account's history.
     (data.accounts || []).forEach(function (a) {
       if (!a || !a.id || !a.name || typeof a.v !== "number" || !NW_KINDS[a.kind]) return;
@@ -2580,7 +2588,7 @@ button.primary, #btnIn { background: #34C759; color: #FFFFFF; box-shadow: none; 
   $("fileImport").addEventListener("change", function () {
     var f = this.files && this.files[0]; this.value = ""; if (!f) return;
     var r = new FileReader();
-    r.onload = function () { try { var d = JSON.parse(r.result); if (!d || !(Array.isArray(d.expenses) || d.balance || Array.isArray(d.accounts))) throw 0; if (!Array.isArray(d.expenses)) d.expenses = []; importPurchases(d); } catch (e) { toast("That file doesn't have purchases in it"); } };
+    r.onload = function () { try { var d = JSON.parse(r.result); if (!d || !(Array.isArray(d.expenses) || d.balance || Array.isArray(d.accounts) || Array.isArray(d.deposits))) throw 0; if (!Array.isArray(d.expenses)) d.expenses = []; importPurchases(d); } catch (e) { toast("That file doesn't have purchases in it"); } };
     r.readAsText(f);
   });
   $("fileRestore").addEventListener("change", function () {
