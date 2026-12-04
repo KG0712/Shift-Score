@@ -2606,18 +2606,50 @@ button.primary, #btnIn { background: #34C759; color: #FFFFFF; box-shadow: none; 
       if (!ex) { nwAccounts().push({ id: a.id, name: String(a.name).slice(0, 40), kind: a.kind, type: a.type || nwType(a.kind)[1], log: [{ t: t, v: a.v }] }); balMsg += " · " + a.name + " added"; }
       else if (Math.abs(nwVal(ex) - a.v) >= 0.005 && t > ex.log[ex.log.length - 1].t) { ex.log.push({ t: t, v: a.v }); balMsg += " · " + a.name + " updated"; }
     });
+    // Optional official shifts (from a work timesheet): each listed day's shifts are replaced by these.
+    // { day: "YYYY-MM-DD", segs: [{ in: ms, out: ms }] }. A seg with no "out" is today's shift still going: it sets the start time.
+    var shiftDays = 0;
+    (data.shifts || []).forEach(function (d) {
+      if (!d || !Array.isArray(d.segs) || !d.segs.length) return;
+      var dk = fromYmd(d.day); if (isNaN(dk)) return;
+      var old = state.history.filter(function (h) { return dayStart(h.in) === dk; });
+      var oh = old.reduce(function (a, h) { return a + h.hours; }, 0), rate = oh > 0 ? old.reduce(function (a, h) { return a + h.earned; }, 0) / oh : state.rate;
+      var done = d.segs.filter(function (s) { return s && s.in > 0 && s.out > s.in && s.out <= Date.now(); }).sort(function (x, y) { return x.in - y.in; });
+      var open = d.segs.filter(function (s) { return s && s.in > 0 && !s.out && dayStart(s.in) === dk && s.in <= Date.now(); })[0];
+      var running = state.clockIn && !state.clockOut && dayStart(state.clockIn) === dk;
+      if (open && !done.length) {
+        // Only a start time: fix when today's shift began, keep the rest.
+        if (running) { state.clockIn = open.in; shiftDays++; return; }
+        var first = old.slice().sort(function (x, y) { return x.in - y.in; })[0];
+        if (first && first.out > open.in) {
+          var hrs0 = Math.max(0, first.out - open.in - (first.brk || 0)) / 3600000, rec0 = { in: open.in, out: first.out, hours: hrs0, earned: hrs0 * rate, brk: first.brk || 0 };
+          if (state.lastShift && state.lastShift.in === first.in) state.lastShift = rec0;
+          if (state.clockIn === first.in) state.clockIn = open.in;
+          state.history[state.history.indexOf(first)] = rec0; shiftDays++; return;
+        }
+        if (!first && !(state.clockIn && !state.clockOut)) { state.clockIn = open.in; state.clockOut = null; state.lastShift = null; state.onBreak = null; state.curBreakMs = 0; if (window.ShiftNative) ShiftNative.clockedIn(open.in); shiftDays++; }
+        return;
+      }
+      if (!done.length) return;
+      state.history = state.history.filter(function (h) { return dayStart(h.in) !== dk; });
+      done.forEach(function (s) { var hrs = (s.out - s.in) / 3600000; state.history.push({ in: s.in, out: s.out, hours: hrs, earned: hrs * rate, brk: 0 }); });
+      if (state.lastShift && dayStart(state.lastShift.in) === dk) state.lastShift = null;
+      if (state.clockOut && dayStart(state.clockIn) === dk) { var lastSeg = done[done.length - 1]; state.clockIn = lastSeg.in; state.clockOut = lastSeg.out; }
+      shiftDays++;
+    });
+    if (shiftDays) { state.history.sort(function (x, y) { return x.in - y.in; }); lastLevel = -1; lastBadge = -1; balMsg += " · " + shiftDays + (shiftDays === 1 ? " day of shifts" : " days of shifts") + " set to official times"; }
     var total = b.cats.reduce(function (a, c) { return a + (c.limit || 0); }, 0), suggested = false;
     if (data.suggestBudget && total <= 0) {
       var spendable = annualPay().annual * TH() / 12 * 0.9;
       if (spendable > 0) { b.cats.forEach(function (c) { var d = CAT_DEFAULTS.filter(function (x) { return x.id === c.id; })[0]; if (d) c.limit = Math.max(5, Math.round(spendable * d.pct / 5) * 5); }); suggested = true; }
     }
     save(); renderAll(); renderBudget(); if (typeof renderGasFund === "function") renderGasFund(); if (typeof renderNetWorth === "function") renderNetWorth(true);
-    toast("Imported " + added + (added === 1 ? " purchase" : " purchases") + (skipped ? " · " + skipped + " already here" : "") + (suggested ? " · starter budget set" : "") + balMsg);
+    toast((added || skipped || !shiftDays ? "Imported " + added + (added === 1 ? " purchase" : " purchases") + (skipped ? " · " + skipped + " already here" : "") : "Shifts updated") + (suggested ? " · starter budget set" : "") + balMsg);
   }
   $("fileImport").addEventListener("change", function () {
     var f = this.files && this.files[0]; this.value = ""; if (!f) return;
     var r = new FileReader();
-    r.onload = function () { try { var d = JSON.parse(r.result); if (!d || !(Array.isArray(d.expenses) || d.balance || Array.isArray(d.accounts) || Array.isArray(d.deposits) || d.paidThrough)) throw 0; if (!Array.isArray(d.expenses)) d.expenses = []; importPurchases(d); } catch (e) { toast("That file doesn't have purchases in it"); } };
+    r.onload = function () { try { var d = JSON.parse(r.result); if (!d || !(Array.isArray(d.expenses) || d.balance || Array.isArray(d.accounts) || Array.isArray(d.deposits) || Array.isArray(d.shifts) || d.paidThrough)) throw 0; if (!Array.isArray(d.expenses)) d.expenses = []; importPurchases(d); } catch (e) { toast("That file doesn't have purchases in it"); } };
     r.readAsText(f);
   });
   $("fileRestore").addEventListener("change", function () {
@@ -2627,7 +2659,7 @@ button.primary, #btnIn { background: #34C759; color: #FFFFFF; box-shadow: none; 
     r.onload = function () {
       try {
         var data = JSON.parse(r.result);
-        if (data && data.kind === "purchases") { if (!Array.isArray(data.expenses)) data.expenses = []; importPurchases(data); return; }
+        if (data && (data.kind === "purchases" || data.kind === "shifts")) { if (!Array.isArray(data.expenses)) data.expenses = []; importPurchases(data); return; }
         var next = data && data.state ? data.state : data;
         if (!next || !Array.isArray(next.history)) throw new Error("not a backup");
         state = next; state.setup = true; normalize(); save(); $("onboard").hidden = true; lastLevel = -1; lastBadge = -1;
